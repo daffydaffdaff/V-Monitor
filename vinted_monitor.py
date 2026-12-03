@@ -81,6 +81,16 @@ def search(session: requests.Session, query: str) -> list[dict]:
         }
         if len(items) >= 40:
             break
+
+    if not items:  # Diagnose, damit man sieht, WARUM nichts gefunden wurde
+        html = r.text
+        t = re.search(r"<title>(.*?)</title>", html, re.S)
+        print(f"[DIAGNOSE] '{query}': HTTP {r.status_code}, {len(html)} Zeichen, "
+              f"Titel: {t.group(1).strip()[:80] if t else '-'}, "
+              f"'/items/' kommt {html.count('/items/')}x vor, "
+              f"Hinweis auf Captcha/Block: "
+              f"{any(w in html.lower() for w in ('captcha', 'datadome', 'cloudflare', 'access denied'))}",
+              file=sys.stderr)
     return list(items.values())
 
 
