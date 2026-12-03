@@ -1,0 +1,33 @@
+# Ablegen unter .github/workflows/vinted-monitor.yml in einem PRIVATEN Repo
+# Secrets (Settings → Secrets → Actions): NTFY_TOPIC, SMTP_USER, SMTP_PASS
+name: vinted-monitor
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # Minimum 5 Min.; läuft in der Praxis oft verzögert
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python vinted_monitor.py
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+      - name: seen.json speichern
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add seen.json
+          git commit -m "update seen" || exit 0
+          git push
