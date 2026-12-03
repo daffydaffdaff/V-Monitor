@@ -1,14 +1,13 @@
-# Ablegen unter .github/workflows/vinted-monitor.yml in einem PRIVATEN Repo
-# Secrets (Settings → Secrets → Actions): NTFY_TOPIC, SMTP_USER, SMTP_PASS
 name: vinted-monitor
 on:
   schedule:
-    - cron: "*/5 * * * *"   # Minimum 5 Min.; läuft in der Praxis oft verzögert
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
-  concurrency:
+
+concurrency:
   group: vinted-monitor
   cancel-in-progress: false
 
