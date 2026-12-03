@@ -20,7 +20,8 @@ import requests
 # ---------- Konfiguration ----------
 DOMAIN = os.getenv("VINTED_DOMAIN", "www.vinted.de")
 QUERIES = [q.strip() for q in os.getenv(
-    "QUERIES", "fliggsy,fliggsy hoodie,fliggsy shirt").split(",") if q.strip()]
+    "QUERIES", "fliggsy,fliggsy hoodie,fliggsy shirt,fliggsy for the people").split(",") if q.strip()]
+KA_MUST = os.getenv("KA_MUST_CONTAIN", "fliggsy").lower()  # Kleinanzeigen: Filter gegen Fehltreffer
 MUST_CONTAIN = os.getenv("MUST_CONTAIN", "").lower()  # optionaler Filter auf den Titel
 SEEN_FILE = Path(os.getenv("SEEN_FILE", "seen.json"))
 INTERVAL = int(os.getenv("INTERVAL_SECONDS", "240"))  # nur im LOOP-Modus
@@ -94,6 +95,50 @@ def search(session: requests.Session, query: str) -> list[dict]:
     return list(items.values())
 
 
+KA_RE = re.compile(r"/s-anzeige/([\w%\-]+)/(\d{6,})-\d+-\d+")
+
+
+def search_kleinanzeigen(session: requests.Session, query: str) -> list[dict]:
+    """Kleinanzeigen-Suche: https://www.kleinanzeigen.de/s-<suchbegriff-mit-bindestrichen>/k0"""
+    slug = re.sub(r"[^\w]+", "-", query.lower()).strip("-")
+    r = session.get(
+        f"https://www.kleinanzeigen.de/s-{slug}/k0",
+        headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        timeout=20,
+    )
+    if r.status_code in (401, 403, 429):
+        raise PermissionError(f"HTTP {r.status_code}")
+    r.raise_for_status()
+
+    items: dict[int, dict] = {}
+    for m in KA_RE.finditer(r.text):
+        ad_slug, ad_id = m.group(1), int(m.group(2))
+        # Kleinanzeigen zeigt bei wenigen Treffern auch "ähnliche" Anzeigen -> filtern
+        if KA_MUST and KA_MUST not in ad_slug.lower():
+            continue
+        key = -ad_id  # negativ, damit IDs nie mit Vinted-IDs kollidieren
+        if key not in items:
+            items[key] = {
+                "id": key,
+                "title": ad_slug.replace("-", " "),
+                "url": f"https://www.kleinanzeigen.de{m.group(0)}",
+                "source": "Kleinanzeigen",
+            }
+    return list(items.values())
+
+
+def search_all(session: requests.Session, query: str) -> list[dict]:
+    items = search(session, query)
+    for it in items:
+        it["source"] = "Vinted"
+    try:
+        items += search_kleinanzeigen(session, query)
+    except (PermissionError, requests.RequestException) as e:
+        # Ein Ausfall bei Kleinanzeigen darf die Vinted-Suche nicht kippen
+        print(f"[WARNUNG] Kleinanzeigen '{query}': {e}", file=sys.stderr)
+    return items
+
+
 def price_of(item: dict) -> str:
     p = item.get("price")
     if not p:
@@ -115,7 +160,7 @@ def notify(item: dict) -> None:
                 f"{NTFY_SERVER}/{NTFY_TOPIC}",
                 data=body.encode("utf-8"),
                 headers={
-                    "Title": "FLIGGSY auf Vinted!".encode("utf-8"),
+                    "Title": f"FLIGGSY auf {item.get('source', 'Vinted')}!".encode("utf-8"),
                     "Priority": "urgent",
                     "Tags": "rotating_light,shirt",
                     "Click": url,
@@ -128,7 +173,7 @@ def notify(item: dict) -> None:
     if SMTP_USER and SMTP_PASS:
         try:
             msg = EmailMessage()
-            msg["Subject"] = f"🚨 Fliggsy auf Vinted: {title}"
+            msg["Subject"] = f"🚨 Fliggsy auf {item.get('source', 'Vinted')}: {title}"
             msg["From"] = SMTP_USER
             msg["To"] = MAIL_TO
             msg.set_content(body)
@@ -156,7 +201,7 @@ def run_once(session: requests.Session) -> None:
     seen, first_run = load_seen()
     found: dict[int, dict] = {}
     for q in QUERIES:
-        for item in search(session, q):
+        for item in search_all(session, q):
             text = f"{item.get('title', '')} {item.get('description', '')} " \
                    f"{(item.get('brand_title') or '')}".lower()
             if MUST_CONTAIN in text:
